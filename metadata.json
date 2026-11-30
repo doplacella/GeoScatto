@@ -1,0 +1,6 @@
+{
+  "name": "GeoScatto",
+  "description": "Mappa OpenStreetMap Shortbread, posizione GPS reale e fittizia, fotocamera con geotagging EXIF modificabile, banner posizione personalizzabile e salvataggio foto diretto nella cartella scelta sul dispositivo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

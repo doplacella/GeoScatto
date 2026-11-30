@@ -1,0 +1,74 @@
+<resources>
+    <string name="app_name">GeoScatto</string>
+
+    <!-- Navigation -->
+    <string name="nav_map">Mappa</string>
+    <string name="nav_camera">Scatta</string>
+    <string name="nav_gallery">Cronologia</string>
+
+    <!-- Map & Location -->
+    <string name="search_hint">Cerca indirizzo o coordinate (es. 41.9028, 12.4964)</string>
+    <string name="search_clear">Cancella ricerca</string>
+    <string name="search_submit">Cerca</string>
+    <string name="real_gps_label">GPS Reale</string>
+    <string name="mock_gps_label">Posizione Fittizia</string>
+    <string name="mock_gps_active">Fittizia attiva</string>
+    <string name="use_mock_location">Usa posizione fittizia</string>
+    <string name="set_mock_here">Imposta fittizia qui</string>
+    <string name="center_real_gps">Centra su posizione reale</string>
+    <string name="center_mock_gps">Centra su posizione fittizia</string>
+    <string name="map_style_title">Stile Shortbread</string>
+    <string name="map_tap_hint">Tocca a lungo sulla mappa per spostare la posizione fittizia</string>
+    <string name="location_permission_title">Permesso posizione richiesto</string>
+    <string name="location_permission_desc">GeoScatto usa il GPS per mostrare la tua posizione reale sulla mappa Shortbread e associarla agli scatti.</string>
+    <string name="grant_permission">Consenti</string>
+
+    <!-- Camera -->
+    <string name="camera_permission_title">Accesso alla fotocamera</string>
+    <string name="camera_permission_desc">Consenti l’accesso alla fotocamera per scattare foto con coordinate GPS integrate nei metadati EXIF.</string>
+    <string name="capture_photo">Scatta foto</string>
+    <string name="switch_camera">Cambia fotocamera</string>
+    <string name="toggle_flash">Cambia flash</string>
+    <string name="import_photo">Importa da galleria</string>
+    <string name="photo_saved_toast">Foto salvata con metadati GPS!</string>
+
+    <!-- Gallery & History -->
+    <string name="gallery_title">Cronologia Scatti</string>
+    <string name="gallery_empty_title">Nessuno scatto salvato</string>
+    <string name="gallery_empty_subtitle">Scatta una foto o importane una dalla galleria per iniziare la tua cronologia geotaggata sul dispositivo.</string>
+    <string name="filter_all">Tutte</string>
+    <string name="filter_mock">Fittizie</string>
+    <string name="filter_real">Reali</string>
+    <string name="search_gallery_hint">Filtra per luogo, note o coordinate…</string>
+
+    <!-- Detail & Metadata Editor -->
+    <string name="detail_title">Dettagli &amp; Metadati EXIF</string>
+    <string name="back">Indietro</string>
+    <string name="edit_date">Modifica data scatto</string>
+    <string name="edit_gps">Modifica coordinate GPS</string>
+    <string name="apply_current_mock">Applica posizione mappa</string>
+    <string name="save_metadata">Salva nei metadati EXIF</string>
+    <string name="export_to_gallery">Esporta in Galleria</string>
+    <string name="share_photo">Condividi</string>
+    <string name="delete_photo">Elimina scatto</string>
+    <string name="delete_confirm_title">Eliminare questo scatto?</string>
+    <string name="delete_confirm_msg">Il file immagine verrà rimosso definitivamente dalla cartella del dispositivo.</string>
+    <string name="cancel">Annulla</string>
+    <string name="confirm">Conferma</string>
+    <string name="save">Salva</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Impostazioni</string>
+    <string name="settings_button_desc">Apri menu impostazioni</string>
+    <string name="settings_banner_title">Banner posizione + metadati GPS</string>
+    <string name="settings_banner_desc">Aggiunge alle foto un banner con miniatura mappa, indirizzo, coordinate e data</string>
+
+    <!-- Home Widget -->
+    <string name="widget_description">Mostra le coordinate GPS attuali in tempo reale e avvia lo scatto con geotagging immediato</string>
+    <string name="widget_mode_real">GPS REALE</string>
+    <string name="widget_mode_mock">FITTIZIA</string>
+    <string name="widget_refresh_desc">Aggiorna coordinate</string>
+    <string name="widget_coords_placeholder">--.------° , --.------°</string>
+    <string name="widget_waiting_gps">Tocca aggiorna o apri GeoScatto per rilevare GPS</string>
+    <string name="widget_capture_cta">Scatta con Geotag</string>
+</resources>

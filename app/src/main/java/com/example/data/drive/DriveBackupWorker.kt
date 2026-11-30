@@ -1,6 +1,7 @@
 package com.example.data.drive
 
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -57,7 +58,7 @@ class DriveBackupWorker(
                 prefsRepo.recordDriveBackupResult(
                     timestampMillis = null,
                     uploadedCount = null,
-                    statusMessage = "Autorizzazione Google Drive richiesta"
+                    statusMessage = "Consenso Google Drive richiesto: riattiva dalle Impostazioni"
                 )
                 Result.failure()
             }
@@ -68,7 +69,7 @@ class DriveBackupWorker(
                     uploadedCount = null,
                     statusMessage = outcome.message
                 )
-                if (runAttemptCount < 2) Result.retry() else Result.failure()
+                if (runAttemptCount < 3) Result.retry() else Result.failure()
             }
         }
     }
@@ -82,7 +83,8 @@ object DriveBackupScheduler {
         context: Context,
         enabled: Boolean,
         wifiOnly: Boolean,
-        frequency: DriveBackupFrequency
+        frequency: DriveBackupFrequency,
+        forceUpdate: Boolean = false
     ) {
         val workManager = WorkManager.getInstance(context.applicationContext)
         if (!enabled) {
@@ -100,11 +102,12 @@ object DriveBackupScheduler {
             TimeUnit.HOURS
         )
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
 
         workManager.enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.UPDATE,
+            if (forceUpdate) ExistingPeriodicWorkPolicy.UPDATE else ExistingPeriodicWorkPolicy.KEEP,
             request
         )
     }
@@ -119,6 +122,7 @@ object DriveBackupScheduler {
 
         val request = OneTimeWorkRequestBuilder<DriveBackupWorker>()
             .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
 
         WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(

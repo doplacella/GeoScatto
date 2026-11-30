@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -193,6 +194,7 @@ class GeoScattoViewModel(
                 }
         }
         viewModelScope.launch {
+            var isFirstEmission = true
             preferencesRepository.preferencesFlow
                 .map { Triple(it.driveAutoBackupEnabled, it.driveWifiOnly, it.driveBackupFrequency) }
                 .distinctUntilChanged()
@@ -201,8 +203,10 @@ class GeoScattoViewModel(
                         context = container.application,
                         enabled = enabled,
                         wifiOnly = wifiOnly,
-                        frequency = freq
+                        frequency = freq,
+                        forceUpdate = !isFirstEmission
                     )
+                    isFirstEmission = false
                 }
         }
     }
@@ -369,7 +373,7 @@ class GeoScattoViewModel(
         }
     }
 
-    fun onToggleDriveAutoBackup(enabled: Boolean) {
+    fun onToggleDriveAutoBackup(enabled: Boolean, activity: Activity? = null) {
         viewModelScope.launch {
             if (!enabled) {
                 preferencesRepository.setDriveAutoBackupEnabled(false)
@@ -377,36 +381,50 @@ class GeoScattoViewModel(
                 return@launch
             }
 
-            when (val auth = driveBackupManager.authorizeDrive()) {
+            when (val auth = driveBackupManager.authorizeDrive(activity)) {
                 is DriveAuthOutcome.Authorized -> {
                     preferencesRepository.setDriveAutoBackupEnabled(true)
                     _messages.emit("Backup automatico su Google Drive attivato")
-                    runDriveBackupNow()
+                    runDriveBackupNow(initialAccessToken = auth.accessToken, activity = activity)
                 }
                 is DriveAuthOutcome.NeedsUserConsent -> {
                     _driveAuthConsentPending.emit(auth.pendingIntent)
                 }
                 is DriveAuthOutcome.Error -> {
                     preferencesRepository.setDriveAutoBackupEnabled(false)
+                    preferencesRepository.recordDriveBackupResult(
+                        timestampMillis = null,
+                        uploadedCount = null,
+                        statusMessage = auth.message
+                    )
                     _messages.emit(auth.message)
                 }
             }
         }
     }
 
-    fun onDriveAuthorizationResult(data: Intent?) {
+    fun onDriveAuthorizationResult(
+        data: Intent?,
+        resultCode: Int = Activity.RESULT_OK,
+        activity: Activity? = null
+    ) {
         viewModelScope.launch {
-            when (val outcome = driveBackupManager.extractAuthorizationOutcome(data)) {
+            when (val outcome = driveBackupManager.extractAuthorizationOutcome(data, resultCode, activity)) {
                 is DriveAuthOutcome.Authorized -> {
                     preferencesRepository.setDriveAutoBackupEnabled(true)
                     _messages.emit("Google Drive collegato! Avvio del backup…")
-                    runDriveBackupNow()
+                    runDriveBackupNow(initialAccessToken = outcome.accessToken, activity = activity)
                 }
                 is DriveAuthOutcome.NeedsUserConsent -> {
                     _driveAuthConsentPending.emit(outcome.pendingIntent)
                 }
                 is DriveAuthOutcome.Error -> {
                     preferencesRepository.setDriveAutoBackupEnabled(false)
+                    preferencesRepository.recordDriveBackupResult(
+                        timestampMillis = null,
+                        uploadedCount = null,
+                        statusMessage = outcome.message
+                    )
                     _messages.emit(outcome.message)
                 }
             }
@@ -425,47 +443,87 @@ class GeoScattoViewModel(
         }
     }
 
-    fun runDriveBackupNow() {
+    fun runDriveBackupNow(initialAccessToken: String? = null, activity: Activity? = null) {
         if (_isBackingUpDrive.value) return
         viewModelScope.launch {
             _isBackingUpDrive.value = true
-            val state = locationState.value
-            when (val outcome = driveBackupManager.backupDevicePhotos(state.saveFolderName, state.customTreeUri)) {
-                is DriveBackupOutcome.Success -> {
-                    val status = when {
-                        outcome.totalCount == 0 -> "Nessuna foto da salvare"
-                        outcome.uploadedCount == 0 -> "Tutte le ${outcome.totalCount} foto già sincronizzate"
-                        else -> "Caricate ${outcome.uploadedCount} foto su Drive (${outcome.totalCount} totali)"
+            try {
+                val state = locationState.value
+                when (
+                    val outcome = driveBackupManager.backupDevicePhotos(
+                        saveFolderName = state.saveFolderName,
+                        customTreeUri = state.customTreeUri,
+                        activity = activity,
+                        preauthorizedAccessToken = initialAccessToken
+                    )
+                ) {
+                    is DriveBackupOutcome.Success -> {
+                        val status = when {
+                            outcome.totalCount == 0 -> "Nessuna foto da salvare"
+                            outcome.uploadedCount == 0 -> "Tutte le ${outcome.totalCount} foto già sincronizzate"
+                            else -> "Caricate ${outcome.uploadedCount} foto su Drive (${outcome.totalCount} totali)"
+                        }
+                        preferencesRepository.recordDriveBackupResult(
+                            timestampMillis = System.currentTimeMillis(),
+                            uploadedCount = outcome.uploadedCount,
+                            statusMessage = status
+                        )
+                        _messages.emit(status)
                     }
-                    preferencesRepository.recordDriveBackupResult(
-                        timestampMillis = System.currentTimeMillis(),
-                        uploadedCount = outcome.uploadedCount,
-                        statusMessage = status
-                    )
-                    _messages.emit(status)
-                }
-                is DriveBackupOutcome.AuthRequired -> {
-                    preferencesRepository.recordDriveBackupResult(
-                        timestampMillis = null,
-                        uploadedCount = null,
-                        statusMessage = "Autorizzazione Google Drive richiesta"
-                    )
-                    when (val auth = driveBackupManager.authorizeDrive()) {
-                        is DriveAuthOutcome.NeedsUserConsent -> _driveAuthConsentPending.emit(auth.pendingIntent)
-                        is DriveAuthOutcome.Error -> _messages.emit(auth.message)
-                        is DriveAuthOutcome.Authorized -> Unit
+                    is DriveBackupOutcome.AuthRequired -> {
+                        preferencesRepository.recordDriveBackupResult(
+                            timestampMillis = null,
+                            uploadedCount = null,
+                            statusMessage = "Autorizzazione Google Drive richiesta"
+                        )
+                        when (val auth = driveBackupManager.authorizeDrive(activity)) {
+                            is DriveAuthOutcome.NeedsUserConsent -> _driveAuthConsentPending.emit(auth.pendingIntent)
+                            is DriveAuthOutcome.Error -> {
+                                preferencesRepository.recordDriveBackupResult(
+                                    timestampMillis = null,
+                                    uploadedCount = null,
+                                    statusMessage = auth.message
+                                )
+                                _messages.emit(auth.message)
+                            }
+                            is DriveAuthOutcome.Authorized -> {
+                                val retry = driveBackupManager.backupDevicePhotos(
+                                    saveFolderName = state.saveFolderName,
+                                    customTreeUri = state.customTreeUri,
+                                    activity = activity,
+                                    preauthorizedAccessToken = auth.accessToken
+                                )
+                                if (retry is DriveBackupOutcome.Success) {
+                                    val status = when {
+                                        retry.totalCount == 0 -> "Nessuna foto da salvare"
+                                        retry.uploadedCount == 0 -> "Tutte le ${retry.totalCount} foto già sincronizzate"
+                                        else -> "Caricate ${retry.uploadedCount} foto su Drive (${retry.totalCount} totali)"
+                                    }
+                                    preferencesRepository.recordDriveBackupResult(
+                                        timestampMillis = System.currentTimeMillis(),
+                                        uploadedCount = retry.uploadedCount,
+                                        statusMessage = status
+                                    )
+                                    _messages.emit(status)
+                                } else if (retry is DriveBackupOutcome.Failed) {
+                                    preferencesRepository.recordDriveBackupResult(null, null, retry.message)
+                                    _messages.emit(retry.message)
+                                }
+                            }
+                        }
+                    }
+                    is DriveBackupOutcome.Failed -> {
+                        preferencesRepository.recordDriveBackupResult(
+                            timestampMillis = null,
+                            uploadedCount = null,
+                            statusMessage = outcome.message
+                        )
+                        _messages.emit(outcome.message)
                     }
                 }
-                is DriveBackupOutcome.Failed -> {
-                    preferencesRepository.recordDriveBackupResult(
-                        timestampMillis = null,
-                        uploadedCount = null,
-                        statusMessage = outcome.message
-                    )
-                    _messages.emit(outcome.message)
-                }
+            } finally {
+                _isBackingUpDrive.value = false
             }
-            _isBackingUpDrive.value = false
         }
     }
 

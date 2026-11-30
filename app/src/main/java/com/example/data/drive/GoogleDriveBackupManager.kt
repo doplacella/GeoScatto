@@ -1,5 +1,6 @@
 package com.example.data.drive
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,8 @@ import com.example.data.model.DevicePhotoItem
 import com.example.data.repository.PhotoRepository
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
@@ -41,6 +44,12 @@ sealed class DriveBackupOutcome {
     data class Failed(val message: String) : DriveBackupOutcome()
 }
 
+private sealed class DriveCallResult<out T> {
+    data class Ok<T>(val value: T) : DriveCallResult<T>()
+    data object Unauthorized : DriveCallResult<Nothing>()
+    data class HttpError(val code: Int, val detail: String) : DriveCallResult<Nothing>()
+}
+
 @JsonClass(generateAdapter = false)
 private data class DriveFileDto(
     val id: String,
@@ -71,13 +80,18 @@ class GoogleDriveBackupManager(
     private val fileListAdapter = moshi.adapter(DriveFileListDto::class.java)
     private val fileAdapter = moshi.adapter(DriveFileDto::class.java)
 
-    suspend fun authorizeDrive(): DriveAuthOutcome = suspendCancellableCoroutine { cont ->
+    suspend fun authorizeDrive(activity: Activity? = null): DriveAuthOutcome = suspendCancellableCoroutine { cont ->
         val authRequest = AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
             .build()
 
-        Identity.getAuthorizationClient(context)
-            .authorize(authRequest)
+        val client = if (activity != null) {
+            Identity.getAuthorizationClient(activity)
+        } else {
+            Identity.getAuthorizationClient(context.applicationContext)
+        }
+
+        client.authorize(authRequest)
             .addOnSuccessListener { result ->
                 if (!cont.isActive) return@addOnSuccessListener
                 val pending = result.pendingIntent
@@ -93,52 +107,94 @@ class GoogleDriveBackupManager(
             }
             .addOnFailureListener { err ->
                 if (cont.isActive) {
-                    cont.resume(
-                        DriveAuthOutcome.Error(
-                            err.localizedMessage ?: "Autorizzazione Google Drive non riuscita"
-                        )
-                    )
+                    cont.resume(DriveAuthOutcome.Error(formatAuthFailure(err)))
                 }
             }
     }
 
-    fun extractAuthorizationOutcome(data: Intent?): DriveAuthOutcome {
+    fun extractAuthorizationOutcome(
+        data: Intent?,
+        resultCode: Int = Activity.RESULT_OK,
+        activity: Activity? = null
+    ): DriveAuthOutcome {
+        if (resultCode != Activity.RESULT_OK && data == null) {
+            return DriveAuthOutcome.Error("Autorizzazione Google Drive annullata")
+        }
         return runCatching {
-            val result = Identity.getAuthorizationClient(context)
-                .getAuthorizationResultFromIntent(data)
-            val token = result.accessToken
-            if (!token.isNullOrBlank()) {
-                DriveAuthOutcome.Authorized(token)
+            val client = if (activity != null) {
+                Identity.getAuthorizationClient(activity)
             } else {
-                DriveAuthOutcome.Error("Autorizzazione Google Drive annullata")
+                Identity.getAuthorizationClient(context.applicationContext)
+            }
+            val result = client.getAuthorizationResultFromIntent(data)
+            val token = result.accessToken
+            when {
+                !token.isNullOrBlank() -> DriveAuthOutcome.Authorized(token)
+                result.hasResolution() && result.pendingIntent != null ->
+                    DriveAuthOutcome.NeedsUserConsent(result.pendingIntent!!)
+                else -> DriveAuthOutcome.Error("Autorizzazione Google Drive annullata")
             }
         }.getOrElse { err ->
-            DriveAuthOutcome.Error(err.localizedMessage ?: "Errore autorizzazione Google Drive")
+            DriveAuthOutcome.Error(formatAuthFailure(err))
         }
     }
 
     suspend fun backupDevicePhotos(
         saveFolderName: String,
-        customTreeUri: String?
+        customTreeUri: String?,
+        activity: Activity? = null,
+        preauthorizedAccessToken: String? = null
     ): DriveBackupOutcome = withContext(Dispatchers.IO) {
-        val auth = authorizeDrive()
-        val accessToken = when (auth) {
-            is DriveAuthOutcome.Authorized -> auth.accessToken
-            is DriveAuthOutcome.NeedsUserConsent -> return@withContext DriveBackupOutcome.AuthRequired
-            is DriveAuthOutcome.Error -> return@withContext DriveBackupOutcome.Failed(auth.message)
-        }
+        var accessToken = preauthorizedAccessToken?.takeIf { it.isNotBlank() }
+            ?: when (val auth = authorizeDrive(activity)) {
+                is DriveAuthOutcome.Authorized -> auth.accessToken
+                is DriveAuthOutcome.NeedsUserConsent -> return@withContext DriveBackupOutcome.AuthRequired
+                is DriveAuthOutcome.Error -> return@withContext DriveBackupOutcome.Failed(auth.message)
+            }
 
         val photos = photoRepository.loadPhotosFromDevice(saveFolderName, customTreeUri)
         if (photos.isEmpty()) {
             return@withContext DriveBackupOutcome.Success(uploadedCount = 0, skippedCount = 0, totalCount = 0)
         }
 
-        val folderId = findOrCreateBackupFolder(accessToken)
-            ?: return@withContext DriveBackupOutcome.Failed("Impossibile creare la cartella GeoScatto Backup su Drive")
+        val folderResult = findOrCreateBackupFolder(accessToken).let { firstAttempt ->
+            if (firstAttempt is DriveCallResult.Unauthorized && !preauthorizedAccessToken.isNullOrBlank()) {
+                when (val refreshed = authorizeDrive(activity)) {
+                    is DriveAuthOutcome.Authorized -> {
+                        accessToken = refreshed.accessToken
+                        findOrCreateBackupFolder(accessToken)
+                    }
+                    is DriveAuthOutcome.NeedsUserConsent -> return@withContext DriveBackupOutcome.AuthRequired
+                    is DriveAuthOutcome.Error -> return@withContext DriveBackupOutcome.Failed(refreshed.message)
+                }
+            } else {
+                firstAttempt
+            }
+        }
 
-        val existingFiles = listExistingFilesInFolder(accessToken, folderId)
+        val folderId = when (folderResult) {
+            is DriveCallResult.Ok -> folderResult.value
+            is DriveCallResult.Unauthorized -> return@withContext DriveBackupOutcome.AuthRequired
+            is DriveCallResult.HttpError -> {
+                return@withContext DriveBackupOutcome.Failed(
+                    formatDriveHttpError("Impossibile accedere a Google Drive", folderResult.code, folderResult.detail)
+                )
+            }
+        }
+
+        val existingFiles = when (val listResult = listExistingFilesInFolder(accessToken, folderId)) {
+            is DriveCallResult.Ok -> listResult.value
+            is DriveCallResult.Unauthorized -> return@withContext DriveBackupOutcome.AuthRequired
+            is DriveCallResult.HttpError -> {
+                return@withContext DriveBackupOutcome.Failed(
+                    formatDriveHttpError("Impossibile leggere la cartella Drive", listResult.code, listResult.detail)
+                )
+            }
+        }
+
         var uploaded = 0
         var skipped = 0
+        var unreadable = 0
 
         for (photo in photos) {
             val existing = existingFiles[photo.fileName]
@@ -148,23 +204,42 @@ class GoogleDriveBackupManager(
                 continue
             }
 
-            val bytes = readPhotoBytes(photo) ?: continue
-            val ok = if (existing != null && DRIVE_ID_REGEX.matches(existing.id)) {
+            val bytes = readPhotoBytes(photo)
+            if (bytes == null || bytes.isEmpty()) {
+                unreadable++
+                continue
+            }
+
+            if (existing != null && existingSize == bytes.size.toLong()) {
+                skipped++
+                continue
+            }
+
+            val uploadResult = if (existing != null && DRIVE_ID_REGEX.matches(existing.id)) {
                 updateDriveFile(accessToken, existing.id, photo.fileName, bytes)
             } else {
                 createDriveFile(accessToken, folderId, photo.fileName, bytes)
             }
-            if (ok) {
-                uploaded++
-            } else {
-                return@withContext DriveBackupOutcome.Failed("Errore durante il caricamento di ${photo.fileName}")
+
+            when (uploadResult) {
+                is DriveCallResult.Ok -> uploaded++
+                is DriveCallResult.Unauthorized -> return@withContext DriveBackupOutcome.AuthRequired
+                is DriveCallResult.HttpError -> {
+                    return@withContext DriveBackupOutcome.Failed(
+                        formatDriveHttpError("Errore caricamento ${photo.fileName}", uploadResult.code, uploadResult.detail)
+                    )
+                }
             }
+        }
+
+        if (uploaded == 0 && skipped == 0 && unreadable > 0) {
+            return@withContext DriveBackupOutcome.Failed("Impossibile leggere i file delle foto sul dispositivo")
         }
 
         DriveBackupOutcome.Success(
             uploadedCount = uploaded,
             skippedCount = skipped,
-            totalCount = photos.size
+            totalCount = photos.size - unreadable
         )
     }
 
@@ -174,7 +249,7 @@ class GoogleDriveBackupManager(
         }.getOrNull()
     }
 
-    private fun findOrCreateBackupFolder(accessToken: String): String? {
+    private fun findOrCreateBackupFolder(accessToken: String): DriveCallResult<String> {
         val query = "name = '$BACKUP_FOLDER_NAME' and mimeType = '$FOLDER_MIME' and trashed = false"
         val listUri = Uri.Builder()
             .scheme("https")
@@ -192,17 +267,27 @@ class GoogleDriveBackupManager(
             .get()
             .build()
 
-        runCatching {
+        val findOutcome = runCatching {
             httpClient.newCall(findReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string()
-                    val parsed = body?.let { fileListAdapter.fromJson(it) }
-                    val existingId = parsed?.files?.firstOrNull()?.id
-                    if (!existingId.isNullOrBlank() && DRIVE_ID_REGEX.matches(existingId)) {
-                        return existingId
-                    }
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401) return@use DriveCallResult.Unauthorized
+                if (!resp.isSuccessful) return@use DriveCallResult.HttpError(resp.code, extractDriveErrorMessage(body))
+                val parsed = fileListAdapter.fromJson(body)
+                val existingId = parsed?.files?.firstOrNull()?.id
+                if (!existingId.isNullOrBlank() && DRIVE_ID_REGEX.matches(existingId)) {
+                    DriveCallResult.Ok(existingId)
+                } else {
+                    DriveCallResult.Ok("")
                 }
             }
+        }.getOrElse { err ->
+            return DriveCallResult.HttpError(0, err.localizedMessage ?: "Errore di rete")
+        }
+
+        when (findOutcome) {
+            is DriveCallResult.Ok -> if (findOutcome.value.isNotEmpty()) return findOutcome
+            is DriveCallResult.Unauthorized -> return DriveCallResult.Unauthorized
+            is DriveCallResult.HttpError -> return findOutcome
         }
 
         val folderPayload = JSONObject().apply {
@@ -218,19 +303,29 @@ class GoogleDriveBackupManager(
 
         return runCatching {
             httpClient.newCall(createReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body?.string() ?: return@use null
+                val body = resp.body?.string().orEmpty()
+                if (resp.code == 401) return@use DriveCallResult.Unauthorized
+                if (!resp.isSuccessful) return@use DriveCallResult.HttpError(resp.code, extractDriveErrorMessage(body))
                 val created = fileAdapter.fromJson(body)
-                created?.id?.takeIf { DRIVE_ID_REGEX.matches(it) }
+                val id = created?.id?.takeIf { DRIVE_ID_REGEX.matches(it) }
+                if (id != null) {
+                    DriveCallResult.Ok(id)
+                } else {
+                    DriveCallResult.HttpError(resp.code, "ID cartella Drive non valido")
+                }
             }
-        }.getOrNull()
+        }.getOrElse { err ->
+            DriveCallResult.HttpError(0, err.localizedMessage ?: "Errore di rete")
+        }
     }
 
     private fun listExistingFilesInFolder(
         accessToken: String,
         folderId: String
-    ): Map<String, DriveFileDto> {
-        if (!DRIVE_ID_REGEX.matches(folderId)) return emptyMap()
+    ): DriveCallResult<Map<String, DriveFileDto>> {
+        if (!DRIVE_ID_REGEX.matches(folderId)) {
+            return DriveCallResult.HttpError(400, "ID cartella Drive non valido")
+        }
         val result = mutableMapOf<String, DriveFileDto>()
         var pageToken: String? = null
 
@@ -252,21 +347,32 @@ class GoogleDriveBackupManager(
                 .get()
                 .build()
 
-            val page = runCatching {
+            val pageResult = runCatching {
                 httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val body = resp.body?.string() ?: return@use null
-                    fileListAdapter.fromJson(body)
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.code == 401) return@use DriveCallResult.Unauthorized
+                    if (!resp.isSuccessful) return@use DriveCallResult.HttpError(resp.code, extractDriveErrorMessage(body))
+                    val parsed = fileListAdapter.fromJson(body)
+                        ?: return@use DriveCallResult.HttpError(resp.code, "Risposta Drive non valida")
+                    DriveCallResult.Ok(parsed)
                 }
-            }.getOrNull() ?: break
-
-            page.files.forEach { file ->
-                result[file.name] = file
+            }.getOrElse { err ->
+                return DriveCallResult.HttpError(0, err.localizedMessage ?: "Errore di rete")
             }
-            pageToken = page.nextPageToken
+
+            when (pageResult) {
+                is DriveCallResult.Ok -> {
+                    pageResult.value.files.forEach { file ->
+                        result[file.name] = file
+                    }
+                    pageToken = pageResult.value.nextPageToken
+                }
+                is DriveCallResult.Unauthorized -> return DriveCallResult.Unauthorized
+                is DriveCallResult.HttpError -> return pageResult
+            }
         } while (!pageToken.isNullOrBlank())
 
-        return result
+        return DriveCallResult.Ok(result)
     }
 
     private fun createDriveFile(
@@ -274,7 +380,7 @@ class GoogleDriveBackupManager(
         folderId: String,
         fileName: String,
         bytes: ByteArray
-    ): Boolean {
+    ): DriveCallResult<Unit> {
         val metadataJson = JSONObject().apply {
             put("name", fileName)
             put("parents", JSONArray().put(folderId))
@@ -293,8 +399,17 @@ class GoogleDriveBackupManager(
             .build()
 
         return runCatching {
-            httpClient.newCall(request).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+            httpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 401) return@use DriveCallResult.Unauthorized
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    return@use DriveCallResult.HttpError(resp.code, extractDriveErrorMessage(errBody))
+                }
+                DriveCallResult.Ok(Unit)
+            }
+        }.getOrElse { err ->
+            DriveCallResult.HttpError(0, err.localizedMessage ?: "Errore di rete")
+        }
     }
 
     private fun updateDriveFile(
@@ -302,8 +417,10 @@ class GoogleDriveBackupManager(
         fileId: String,
         fileName: String,
         bytes: ByteArray
-    ): Boolean {
-        if (!DRIVE_ID_REGEX.matches(fileId)) return false
+    ): DriveCallResult<Unit> {
+        if (!DRIVE_ID_REGEX.matches(fileId)) {
+            return DriveCallResult.HttpError(400, "ID file Drive non valido")
+        }
         val metadataJson = JSONObject().apply {
             put("name", fileName)
         }.toString()
@@ -321,8 +438,49 @@ class GoogleDriveBackupManager(
             .build()
 
         return runCatching {
-            httpClient.newCall(request).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
+            httpClient.newCall(request).execute().use { resp ->
+                if (resp.code == 401) return@use DriveCallResult.Unauthorized
+                if (!resp.isSuccessful) {
+                    val errBody = resp.body?.string().orEmpty()
+                    return@use DriveCallResult.HttpError(resp.code, extractDriveErrorMessage(errBody))
+                }
+                DriveCallResult.Ok(Unit)
+            }
+        }.getOrElse { err ->
+            DriveCallResult.HttpError(0, err.localizedMessage ?: "Errore di rete")
+        }
+    }
+
+    private fun formatAuthFailure(err: Throwable): String {
+        val apiException = err as? ApiException
+        return when (apiException?.statusCode) {
+            CommonStatusCodes.CANCELED -> "Autorizzazione Google Drive annullata"
+            CommonStatusCodes.NETWORK_ERROR -> "Errore di rete durante il collegamento a Google Drive"
+            CommonStatusCodes.SIGN_IN_REQUIRED -> "Seleziona un account Google sul dispositivo"
+            CommonStatusCodes.DEVELOPER_ERROR ->
+                "Client OAuth Android non configurato per questa firma (codice 10)"
+            null -> err.localizedMessage ?: "Autorizzazione Google Drive non riuscita"
+            else -> "Autorizzazione Google Drive non riuscita (codice ${apiException.statusCode})"
+        }
+    }
+
+    private fun extractDriveErrorMessage(body: String): String {
+        return runCatching {
+            val root = JSONObject(body)
+            root.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: ""
+        }.getOrDefault("")
+    }
+
+    private fun formatDriveHttpError(prefix: String, code: Int, detail: String): String {
+        return when {
+            code == 403 && detail.contains("has not been used", ignoreCase = true) ->
+                "$prefix: Google Drive API non abilitata sul progetto Cloud"
+            code == 403 -> "$prefix: accesso Drive negato (403)"
+            code > 0 && detail.isNotBlank() -> "$prefix ($code): $detail"
+            code > 0 -> "$prefix (HTTP $code)"
+            detail.isNotBlank() -> "$prefix: $detail"
+            else -> prefix
+        }
     }
 
     companion object {

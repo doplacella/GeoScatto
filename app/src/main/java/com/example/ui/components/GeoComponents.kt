@@ -1,7 +1,6 @@
 package com.example.ui.components
 
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -50,13 +49,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -67,6 +66,7 @@ import com.example.data.model.BannerStyle
 import com.example.data.model.DriveBackupFrequency
 import com.example.data.model.GeoPoint
 import com.example.data.model.ShortbreadStyle
+import com.example.findActivity
 import com.example.ui.GeoScattoViewModel
 import com.example.ui.theme.MonoCoordinateStyle
 import java.text.SimpleDateFormat
@@ -327,6 +327,8 @@ fun GeoScattoSettingsHost(
     onDismiss: () -> Unit,
     onOpenStylePicker: () -> Unit
 ) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val locationState by viewModel.locationState.collectAsStateWithLifecycle()
     val isBackingUpDrive by viewModel.isBackingUpDrive.collectAsStateWithLifecycle()
 
@@ -335,20 +337,6 @@ fun GeoScattoSettingsHost(
     ) { treeUri ->
         if (treeUri != null) {
             viewModel.setCustomFolderTree(treeUri)
-        }
-    }
-
-    val driveConsentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { activityResult ->
-        viewModel.onDriveAuthorizationResult(activityResult.data)
-    }
-
-    LaunchedEffect(Unit) {
-        viewModel.driveAuthConsentPending.collect { pendingIntent ->
-            driveConsentLauncher.launch(
-                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-            )
         }
     }
 
@@ -370,10 +358,12 @@ fun GeoScattoSettingsHost(
             onSelectBannerStyle = viewModel::setBannerStyle,
             onSaveFolderName = viewModel::setSaveFolderName,
             onPickCustomFolder = { folderPickerLauncher.launch(null) },
-            onToggleDriveAutoBackup = viewModel::onToggleDriveAutoBackup,
+            onToggleDriveAutoBackup = { enabled ->
+                viewModel.onToggleDriveAutoBackup(enabled, activity)
+            },
             onToggleDriveWifiOnly = viewModel::setDriveWifiOnly,
             onSelectDriveFrequency = viewModel::setDriveBackupFrequency,
-            onRunDriveBackupNow = viewModel::runDriveBackupNow,
+            onRunDriveBackupNow = { viewModel.runDriveBackupNow(activity = activity) },
             onOpenStylePicker = onOpenStylePicker,
             onDismiss = onDismiss
         )
@@ -662,6 +652,7 @@ fun GeoScattoSettingsDialog(
                             Switch(
                                 checked = driveAutoBackupEnabled,
                                 onCheckedChange = onToggleDriveAutoBackup,
+                                enabled = !isBackingUpDrive,
                                 modifier = Modifier.testTag("settings_drive_backup_switch")
                             )
                         }
@@ -672,10 +663,22 @@ fun GeoScattoSettingsDialog(
                             } else {
                                 ""
                             }
+                            val statusText = driveLastBackupStatus.orEmpty()
+                            val isErrorStatus = statusText.contains("errore", ignoreCase = true) ||
+                                statusText.contains("non ", ignoreCase = true) ||
+                                statusText.contains("negato", ignoreCase = true) ||
+                                statusText.contains("annullat", ignoreCase = true) ||
+                                statusText.contains("richiesta", ignoreCase = true) ||
+                                statusText.contains("richiesto", ignoreCase = true) ||
+                                statusText.contains("codice", ignoreCase = true)
                             Text(
-                                text = "$timePrefix${driveLastBackupStatus.orEmpty()}",
+                                text = "$timePrefix$statusText",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = if (isErrorStatus) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                }
                             )
                         }
 

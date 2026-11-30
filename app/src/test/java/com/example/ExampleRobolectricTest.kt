@@ -21,7 +21,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], application = Application::class)
+@Config(sdk = [35], application = Application::class)
 class ExampleRobolectricTest {
 
     @Test
@@ -182,11 +182,51 @@ class ExampleRobolectricTest {
 
         com.example.data.drive.DriveBackupScheduler.syncPeriodicSchedule(
             context = context,
+            enabled = true,
+            wifiOnly = true,
+            frequency = com.example.data.model.DriveBackupFrequency.EVERY_6_HOURS,
+            forceUpdate = true
+        )
+        val updated = wm.getWorkInfosForUniqueWork("geoscatto_drive_periodic_backup").get()
+        assertEquals(1, updated.size)
+        assertEquals(androidx.work.WorkInfo.State.ENQUEUED, updated.first().state)
+
+        com.example.data.drive.DriveBackupScheduler.syncPeriodicSchedule(
+            context = context,
             enabled = false,
             wifiOnly = true,
             frequency = com.example.data.model.DriveBackupFrequency.EVERY_6_HOURS
         )
         val cancelled = wm.getWorkInfosForUniqueWork("geoscatto_drive_periodic_backup").get()
         assertTrue(cancelled.isEmpty() || cancelled.all { it.state == androidx.work.WorkInfo.State.CANCELLED })
+    }
+
+    @Test
+    fun `banner renderer handles long addresses on portrait and landscape photos`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dimensions = listOf(480 to 800, 1200 to 900)
+        val longAddress = "Piazza del Duomo, 1, Centro Storico, Municipio 1, 20121 Milano MI, Italia"
+
+        dimensions.forEach { (w, h) ->
+            com.example.data.model.BannerStyle.entries.forEach { style ->
+                val tempFile = File(context.cacheDir, "banner_${w}x${h}_${style.id}.jpg")
+                val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                FileOutputStream(tempFile).use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                }
+                bitmap.recycle()
+
+                val applied = PhotoBannerRenderer.applyLocationBanner(
+                    file = tempFile,
+                    latitude = 45.464211,
+                    longitude = 9.191383,
+                    locationLabel = longAddress,
+                    capturedAtMillis = 1710000000000L,
+                    bannerStyle = style
+                )
+                assertTrue("Expected banner applied for ${w}x${h} style ${style.id}", applied)
+                tempFile.delete()
+            }
+        }
     }
 }

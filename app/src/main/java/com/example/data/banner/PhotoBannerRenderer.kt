@@ -10,6 +10,8 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import androidx.exifinterface.media.ExifInterface
@@ -251,29 +253,116 @@ object PhotoBannerRenderer {
         capturedAtMillis: Long,
         bannerStyle: BannerStyle
     ) {
-        val minDim = min(width, height).toFloat()
-        val margin = max(16f, minDim * 0.025f)
-        val heightFactor = when (bannerStyle) {
-            BannerStyle.COMPLETE -> 0.24f
-            BannerStyle.SIMPLE -> 0.19f
-            BannerStyle.MINIMAL -> 0.15f
+        val minDim = min(width, height).coerceAtLeast(320).toFloat()
+        val margin = max(14f, minDim * 0.025f)
+        val innerPad = max(14f, minDim * 0.024f)
+
+        // Base typography scale driven by the smaller photo dimension so text stays legible & proportional
+        val unit = max(24f, minDim * 0.030f)
+
+        val badgeHeight = unit * 1.15f
+        val badgeTextSize = badgeHeight * 0.56f
+        val badgeText = "GEOSCATTO GPS"
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F5257")
         }
-        val minBannerHeight = when (bannerStyle) {
-            BannerStyle.COMPLETE -> 140f
-            BannerStyle.SIMPLE -> 114f
-            BannerStyle.MINIMAL -> 92f
+        val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = badgeTextSize
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        val bannerHeight = max(minBannerHeight, min(height * 0.21f, minDim * heightFactor))
+
+        val addressPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = unit * 1.08f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val coordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#BDECEF")
+            textSize = if (bannerStyle == BannerStyle.MINIMAL) unit * 1.05f else unit * 0.92f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
+        val datePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(225, 232, 236, 238)
+            textSize = if (bannerStyle == BannerStyle.MINIMAL) unit * 0.92f else unit * 0.85f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+
+        val hasMapThumb = bannerStyle == BannerStyle.COMPLETE && mapBitmap != null
+        val maxBannerWidth = width - margin * 2f
+
+        // Pre-compute horizontal text area; if complete mode has a map thumbnail, reserve square map space
+        val provisionalMapSize = if (hasMapThumb) {
+            min(maxBannerWidth * 0.28f, max(unit * 4.9f, minDim * 0.165f))
+        } else {
+            0f
+        }
+        val mapGap = if (hasMapThumb) innerPad * 0.95f else 0f
+        val textLeftOffsetFromBanner = innerPad + provisionalMapSize + mapGap
+        val availableTextWidth = (maxBannerWidth - textLeftOffsetFromBanner - innerPad)
+            .toInt()
+            .coerceAtLeast(120)
+
+        val geoPoint = GeoPoint(latitude, longitude)
+        val coordText = TextUtils.ellipsize(
+            "${geoPoint.formatLat()}  •  ${geoPoint.formatLon()}",
+            coordPaint,
+            availableTextWidth.toFloat(),
+            TextUtils.TruncateAt.END
+        ).toString()
+        val dateText = TextUtils.ellipsize(
+            SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.ITALIAN).format(Date(capturedAtMillis)),
+            datePaint,
+            availableTextWidth.toFloat(),
+            TextUtils.TruncateAt.END
+        ).toString()
+
+        val addressLayout: StaticLayout? = if (bannerStyle != BannerStyle.MINIMAL) {
+            val rawAddress = locationLabel?.takeIf { it.isNotBlank() } ?: "Posizione geografica"
+            StaticLayout.Builder.obtain(rawAddress, 0, rawAddress.length, addressPaint, availableTextWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, 1.08f)
+                .setIncludePad(false)
+                .setMaxLines(2)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .build()
+        } else {
+            null
+        }
+
+        val coordFm = coordPaint.fontMetrics
+        val coordLineHeight = coordFm.descent - coordFm.ascent
+        val dateFm = datePaint.fontMetrics
+        val dateLineHeight = dateFm.descent - dateFm.ascent
+
+        val lineGap = max(8f, unit * 0.34f)
+
+        val totalTextHeight = buildList {
+            add(badgeHeight)
+            if (addressLayout != null) {
+                add(addressLayout.height.toFloat())
+            }
+            add(coordLineHeight)
+            add(dateLineHeight)
+        }.let { heights ->
+            heights.sum() + lineGap * (heights.size - 1)
+        }
+
+        val mapSize = if (hasMapThumb) provisionalMapSize else 0f
+        val contentHeight = max(totalTextHeight, mapSize)
+        val bannerHeight = contentHeight + innerPad * 2f
+        val bannerTop = max(margin, height - margin - bannerHeight)
+
         val bannerRect = RectF(
             margin,
-            height - margin - bannerHeight,
+            bannerTop,
             width - margin,
             height - margin
         )
-        val cornerRadius = max(14f, bannerHeight * 0.12f)
+        val cornerRadius = max(14f, min(28f, bannerHeight * 0.12f))
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(214, 14, 21, 24)
+            color = Color.argb(218, 14, 21, 24)
         }
         canvas.drawRoundRect(bannerRect, cornerRadius, cornerRadius, bgPaint)
 
@@ -284,17 +373,14 @@ object PhotoBannerRenderer {
         }
         canvas.drawRoundRect(bannerRect, cornerRadius, cornerRadius, strokePaint)
 
-        val innerPad = bannerHeight * 0.12f
         val contentTop = bannerRect.top + innerPad
-        val contentBottom = bannerRect.bottom - innerPad
-
-        val textLeft = if (bannerStyle == BannerStyle.COMPLETE && mapBitmap != null) {
-            val mapSize = bannerHeight - innerPad * 2f
+        val textLeft = if (hasMapThumb && mapBitmap != null) {
+            val mapTop = contentTop + (contentHeight - mapSize) / 2f
             val mapRect = RectF(
                 bannerRect.left + innerPad,
-                contentTop,
+                mapTop,
                 bannerRect.left + innerPad + mapSize,
-                contentBottom
+                mapTop + mapSize
             )
             val saveCount = canvas.save()
             val clipPath = Path().apply {
@@ -315,115 +401,44 @@ object PhotoBannerRenderer {
                 color = Color.argb(140, 255, 255, 255)
             }
             canvas.drawRoundRect(mapRect, cornerRadius * 0.72f, cornerRadius * 0.72f, mapBorder)
-            mapRect.right + innerPad * 1.15f
+            mapRect.right + mapGap
         } else {
-            bannerRect.left + innerPad * 1.25f
+            bannerRect.left + innerPad
         }
 
-        val textRight = bannerRect.right - innerPad * 1.15f
-        val availableTextWidth = (textRight - textLeft).coerceAtLeast(100f)
+        val textRight = bannerRect.right - innerPad
+        var currentTop = contentTop + (contentHeight - totalTextHeight) / 2f
 
-        // Clean GeoScatto GPS badge
-        val badgeHeight = when (bannerStyle) {
-            BannerStyle.COMPLETE -> bannerHeight * 0.21f
-            BannerStyle.SIMPLE -> bannerHeight * 0.24f
-            BannerStyle.MINIMAL -> bannerHeight * 0.28f
-        }
-        val badgeTextSize = badgeHeight * 0.56f
-        val badgeText = "GEOSCATTO GPS"
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F5257")
-        }
-        val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = badgeTextSize
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
+        // 1. GeoScatto GPS badge
         val badgeTextWidth = badgeTextPaint.measureText(badgeText)
         val badgePadH = badgeHeight * 0.48f
         val badgeRect = RectF(
             textLeft,
-            contentTop,
+            currentTop,
             min(textRight, textLeft + badgeTextWidth + badgePadH * 2f),
-            contentTop + badgeHeight
+            currentTop + badgeHeight
         )
         canvas.drawRoundRect(badgeRect, badgeHeight / 2f, badgeHeight / 2f, badgePaint)
         val badgeBaseline = badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) / 2f
         canvas.drawText(badgeText, badgeRect.left + badgePadH, badgeBaseline, badgeTextPaint)
+        currentTop += badgeHeight + lineGap
 
-        val geoPoint = GeoPoint(latitude, longitude)
-        val coordText = "${geoPoint.formatLat()}  •  ${geoPoint.formatLon()}"
-        val dateText = SimpleDateFormat("dd MMM yyyy, HH:mm:ss", Locale.ITALIAN)
-            .format(Date(capturedAtMillis))
-
-        if (bannerStyle == BannerStyle.MINIMAL) {
-            val coordSize = bannerHeight * 0.23f
-            val coordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#BDECEF")
-                textSize = coordSize
-                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            }
-            val ellipsizedCoord = TextUtils.ellipsize(
-                coordText,
-                coordPaint,
-                availableTextWidth,
-                TextUtils.TruncateAt.END
-            ).toString()
-            val coordBaseline = badgeRect.bottom + bannerHeight * 0.29f
-            canvas.drawText(ellipsizedCoord, textLeft, coordBaseline, coordPaint)
-
-            val dateSize = bannerHeight * 0.20f
-            val datePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(220, 232, 236, 238)
-                textSize = dateSize
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-            }
-            val dateBaseline = min(contentBottom - datePaint.descent(), coordBaseline + bannerHeight * 0.27f)
-            canvas.drawText(dateText, textLeft, dateBaseline, datePaint)
-            return
+        // 2. Address (COMPLETE & SIMPLE)
+        if (addressLayout != null) {
+            val saveCount = canvas.save()
+            canvas.translate(textLeft, currentTop)
+            addressLayout.draw(canvas)
+            canvas.restoreToCount(saveCount)
+            currentTop += addressLayout.height + lineGap
         }
 
-        // Address line (COMPLETE & SIMPLE)
-        val addressSize = if (bannerStyle == BannerStyle.COMPLETE) bannerHeight * 0.195f else bannerHeight * 0.21f
-        val addressPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = addressSize
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val rawAddress = locationLabel?.takeIf { it.isNotBlank() } ?: "Posizione geografica"
-        val ellipsizedAddress = TextUtils.ellipsize(
-            rawAddress,
-            addressPaint,
-            availableTextWidth,
-            TextUtils.TruncateAt.END
-        ).toString()
-        val addressBaseline = badgeRect.bottom + bannerHeight * (if (bannerStyle == BannerStyle.COMPLETE) 0.23f else 0.25f)
-        canvas.drawText(ellipsizedAddress, textLeft, addressBaseline, addressPaint)
+        // 3. Coordinates
+        val coordBaseline = currentTop - coordFm.ascent
+        canvas.drawText(coordText, textLeft, coordBaseline, coordPaint)
+        currentTop += coordLineHeight + lineGap
 
-        // Coordinates line
-        val coordSize = if (bannerStyle == BannerStyle.COMPLETE) bannerHeight * 0.165f else bannerHeight * 0.18f
-        val coordPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#BDECEF")
-            textSize = coordSize
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
-        val ellipsizedCoord = TextUtils.ellipsize(
-            coordText,
-            coordPaint,
-            availableTextWidth,
-            TextUtils.TruncateAt.END
-        ).toString()
-        val coordBaseline = addressBaseline + bannerHeight * (if (bannerStyle == BannerStyle.COMPLETE) 0.21f else 0.23f)
-        canvas.drawText(ellipsizedCoord, textLeft, coordBaseline, coordPaint)
-
-        // Date / Time line
-        val dateSize = if (bannerStyle == BannerStyle.COMPLETE) bannerHeight * 0.155f else bannerHeight * 0.17f
-        val datePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 232, 236, 238)
-            textSize = dateSize
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
-        }
-        val dateBaseline = min(contentBottom - datePaint.descent(), coordBaseline + bannerHeight * (if (bannerStyle == BannerStyle.COMPLETE) 0.20f else 0.21f))
+        // 4. Date & Time
+        val dateBaseline = currentTop - dateFm.ascent
         canvas.drawText(dateText, textLeft, dateBaseline, datePaint)
     }
 }

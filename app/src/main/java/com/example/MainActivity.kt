@@ -1,12 +1,18 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -122,11 +128,29 @@ fun GeoScattoRoot(
     val currentDestination = backStackEntry?.destination
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        viewModel.onDriveAuthorizationResult(
+            data = activityResult.data,
+            resultCode = activityResult.resultCode,
+            activity = context.findActivity()
+        )
+    }
+
     LaunchedEffect(Unit) {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (fine || coarse) {
             viewModel.onLocationPermissionResult(true)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.driveAuthConsentPending.collect { pendingIntent ->
+            driveConsentLauncher.launch(
+                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+            )
         }
     }
 
@@ -175,6 +199,14 @@ fun GeoScattoRoot(
     }
 
     LaunchedEffect(pendingDestination) {
+        if (pendingDestination != null) {
+            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            if (fine || coarse) {
+                viewModel.onLocationPermissionResult(true)
+                viewModel.refreshRealLocation()
+            }
+        }
         when (pendingDestination) {
             GeoScattoWidgetProvider.DEST_CAMERA -> {
                 navigateTopLevel(CameraRoute)
@@ -298,4 +330,10 @@ fun GeoScattoRoot(
             }
         }
     }
+}
+
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
